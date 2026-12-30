@@ -5,7 +5,7 @@ Kuwaiti Arabic speakers who mix in English have trouble turning speech into text
 **Who it is for:** Kuwaiti speakers who mix Arabic and English and do not want their voice uploaded.
 
 ## Features
-1. The user can speak and see their words appear live on their Windows laptop. When they stop, a slower and more exact pass replaces the draft. They can switch between one full text and lines with times. The first word of each sentence sets its direction. They can also use an existing recording.
+1. The user can speak and see their words appear live on their Windows laptop. When they stop, a slower and more exact pass replaces the draft. They can switch between one full text and lines with times. A sentence that starts in Arabic, or is mostly Arabic, runs right to left; other sentences run left to right. They can also use an existing recording.
 2. The user can save their own word list, which puts English words back into English letters in their transcripts, and check a spelling in an online dictionary. This also works on a phone. The list is optional.
 
 ## Where things run

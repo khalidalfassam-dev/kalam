@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { request } from 'node:http';
 import { createHelper } from './server.mjs';
+import { wholeText } from './live.mjs';
 
 // A fake engine: loud audio counts as speech, and the "text" is how many seconds it was given.
 const engine = { closed: 0, opened: 0, open: async () => { engine.opened++; }, close: async () => { engine.closed++; }, text: async (pcm) => `heard ${(pcm.length / 32000).toFixed(1)}`,
@@ -30,4 +31,13 @@ test('live audio needs the code, the right site and a valid piece', async () => 
   assert.equal((await call('POST', p, sound(0.1), { authorization: 'Bearer no' })).status, 401); assert.equal((await call('POST', p, sound(0.1), { origin: 'https://evil.example' })).status, 403);
   assert.equal((await call('POST', p, Buffer.alloc(3))).status, 400); assert.equal((await call('POST', p, sound(0.1), { 'content-type': 'text/plain' })).status, 400);
   assert.equal((await call('DELETE', `/live/${id}`)).status, 200); assert.equal((await call('GET', '/health')).body.ready, true);
+});
+test('a piece with far too few words is cut at its quietest moment and tried again', async () => {
+  const pcm = Buffer.concat([sound(2.8, true), sound(0.2, false), sound(3, true)]), all = [[0, 6]];
+  const run = async (reply, stretches = all) => { const sizes = [], text = await wholeText({ text: async (p) => { sizes.push(+(p.length / 32000).toFixed(1)); return reply(p.length / 32000); } }, pcm, stretches); return [text, sizes]; };
+  assert.deepEqual(await run((s) => (s > 4 ? 'one' : 'a b c d')), ['a b c d a b c d', [6, 2.9, 3.1]]); // skipped words come back, cut inside the quiet part
+  assert.deepEqual(await run(() => 'a b c d e f'), ['a b c d e f', [6]]); // a normal piece is not touched
+  const [stuck, tries] = await run(() => 'one'); assert.ok(tries.length <= 7); assert.ok(stuck.split(' ').length <= 4); // it always ends
+  assert.equal((await run((s) => (s > 4 ? 'one' : '')))[0], 'one'); assert.equal((await run((s) => (s > 4 ? 'one' : 'x '.repeat(40))))[0], 'one'); // empty or invented retries are refused
+  assert.deepEqual((await run(() => 'one', [[0, 2]]))[1], [6]); // too little speech to judge
 });

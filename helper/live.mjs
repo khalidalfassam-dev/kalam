@@ -54,6 +54,27 @@ export class Engine {
   close() { const c = this.child; this.starting = null; this.child = null; if (!c || c.exitCode !== null) return Promise.resolve(); return new Promise((r) => { c.once('close', r); c.kill(); }); }
 }
 
+// The quietest moment in the middle of a piece, in seconds. This is the safest place to cut it.
+function quietest(pcm) {
+  const step = BYTES / 20, frames = Math.floor(pcm.length / step), level = Array.from({ length: frames }, (_, i) => { let e = 0; for (let j = i * step; j < (i + 1) * step; j += 2) e += pcm.readInt16LE(j) ** 2; return e; });
+  let best = Math.floor(frames / 2), low = Infinity;
+  for (let i = Math.ceil(frames * 0.25); i < frames * 0.75; i++) { const e = level[i - 1] + level[i] + (level[i + 1] ?? 0); if (e < low) { low = e; best = i; } }
+  return (best + 0.5) / 20;
+}
+// The engine sometimes skips most of a longer piece. When far too few words come back for the amount of speech,
+// the piece is cut in two and tried again, at most twice. Stretches of speech are in seconds from the start of the piece.
+export async function wholeText(engine, pcm, stretches, signal, tries = 2) {
+  const count = (t) => t.split(/\s+/).filter(Boolean).length, text = await engine.text(pcm, signal), speech = stretches.reduce((n, [a, b]) => n + b - a, 0);
+  if (!tries || speech < 3 || count(text) / speech >= 0.8) return text;
+  const cut = quietest(pcm), at = Math.floor(cut * RATE) * 2, bits = [];
+  for (const [part, from, to] of [[pcm.subarray(0, at), 0, cut], [pcm.subarray(at), cut, Infinity]]) {
+    const inside = stretches.map(([a, b]) => [Math.max(a, from) - from, Math.min(b, to) - from]).filter(([a, b]) => b - a > 0.1);
+    if (inside.length) bits.push(await wholeText(engine, Buffer.from(part), inside, signal, tries - 1));
+  }
+  const again = bits.filter(Boolean).join(' ');
+  return count(again) > count(text) && count(again) / speech <= 5 ? again : text; // more words than anyone can say means invented text
+}
+
 export class LiveSession {
   constructor(engine, { pause = 0.5, longest = 14, every = 0.8 } = {}) {
     Object.assign(this, { engine, pause, longest, every, buf: Buffer.alloc(BYTES * 30), size: 0, next: 0, from: 0, lines: [], draft: '', problem: false, stretches: [], checked: 0, touched: Date.now() });
@@ -87,7 +108,8 @@ export class LiveSession {
       let to = now;
       if (quiet) to = Math.min(now, end + 0.3);
       else if (long) { const ends = heard.filter((x) => x[1] + 0.1 <= this.checked && x[1] > begin + 4); if (ends.length) to = ends.at(-1)[1] + 0.05; }
-      last = now; const text = await this.engine.text(this.cut(begin, to), this.stopper.signal);
+      last = now; const piece = this.cut(begin, to), signal = this.stopper.signal;
+      const text = quiet || long ? await wholeText(this.engine, piece, heard.map(([a, b]) => [Math.max(a, begin) - begin, Math.min(b, to) - begin]).filter(([a, b]) => b > a), signal) : await this.engine.text(piece, signal);
       if (quiet || long) { if (text) this.lines.push({ start: +begin.toFixed(2), end: +to.toFixed(2), text, check: null }); this.draft = ''; this.from = to; } else this.draft = text;
     });
   }

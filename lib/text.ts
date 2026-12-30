@@ -16,8 +16,13 @@ export function applyWords(text: string, words: Word[]): string {
   });
 }
 
-// The first word decides: a sentence that starts in Arabic runs right to left, one that starts in English left to right.
-export const direction = (text: string): 'rtl' | 'ltr' => (/[\u0600-\u06FF]/.test(text.match(/[A-Za-z\u0621-\u064A\u0671-\u06D3]/)?.[0] ?? '') ? 'rtl' : 'ltr');
+// A sentence that starts in Arabic runs right to left, whatever follows. One that starts in English runs left to right,
+// unless most of its words are Arabic.
+export function direction(text: string): 'rtl' | 'ltr' {
+  if (/[\u0600-\u06FF]/.test(text.match(/[A-Za-z\u0621-\u064A\u0671-\u06D3]/)?.[0] ?? '')) return 'rtl';
+  const list = text.split(/\s+/), arabic = list.filter((w) => /[\u0621-\u064A\u0671-\u06D3]/.test(w)).length, english = list.filter((w) => /[A-Za-z]/.test(w)).length;
+  return arabic > english ? 'rtl' : 'ltr';
+}
 
 // The engine sometimes hears أمي (my mother) as أموي (Umayyad). It is changed only when the words beside it point to a person
 // and nothing nearby is about history. Without that evidence the word stays and is only marked.
@@ -73,11 +78,15 @@ export function sentences(lines: Timed[]): Sentence[] {
   return out.map((pieces) => ({ dir: direction(pieces.map((p) => p.text).join(' ')), pieces }));
 }
 // One flowing text. A new paragraph starts only when the direction changes, so each sentence runs the right way, also after pasting.
-export function paragraphs(list: Sentence[]): Sentence[] {
-  const out: Sentence[] = [];
-  for (const s of list) { const p = out.at(-1); if (p?.dir === s.dir) p.pieces.push(...s.pieces); else out.push({ dir: s.dir, pieces: [...s.pieces] }); }
+export type Paragraph = { dir: 'rtl' | 'ltr'; sentences: Sentence[] };
+export function paragraphs(list: Sentence[]): Paragraph[] {
+  const out: Paragraph[] = [];
+  for (const s of list) { const p = out.at(-1); if (p?.dir === s.dir) p.sentences.push(s); else out.push({ dir: s.dir, sentences: [s] }); }
   return out;
 }
-export const fullText = (list: Sentence[]) => paragraphs(list).map((p) => p.pieces.map((x) => x.text).join(' ')).join('\n');
+const sentenceText = (s: Sentence) => s.pieces.map((p) => p.text).join(' ');
+// Other apps go by the first letter. An invisible direction mark keeps a right-to-left sentence that starts in English in order there.
+const RLM = '\u200F', forCopy = (s: Sentence) => (s.dir === 'rtl' && /^[^A-Za-z\u0621-\u06D3]*[A-Za-z]/.test(sentenceText(s)) ? RLM : '') + sentenceText(s);
+export const fullText = (list: Sentence[]) => paragraphs(list).map((p) => p.sentences.map(forCopy).join(' ')).join('\n');
 
 export const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
