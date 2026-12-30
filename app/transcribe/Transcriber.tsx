@@ -1,22 +1,28 @@
 'use client';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { checkHelper, readJob, sendAudio, stopJob, type Line } from '@/lib/helper';
-import { applyWords, clock, direction, type Word } from '@/lib/text';
-import { toWav } from '@/lib/wav';
+import { useEffect, useRef, useState } from 'react';
+import { checkHelper, dropLive, endLive, sendAudio, sendLive, startLive, stopJob, waitForJob, type Line } from '@/lib/helper';
+import { openMic, type Mic } from '@/lib/mic';
+import { clock, type Word } from '@/lib/text';
+import { toWav, wavOf } from '@/lib/wav';
+import { Transcript } from './Transcript';
 
-type Status = { kind: 'idle' } | { kind: 'working'; step: string } | { kind: 'error'; message: string } | { kind: 'done' };
+type Stage = { kind: 'idle' } | { kind: 'opening' } | { kind: 'live' } | { kind: 'working'; step: string };
+type Recording = { id: string; mic: Mic | null; pieces: ArrayBuffer[]; sent: number; number: number; sending: Promise<void> | null };
 const KEY = 'helper-code', message = (e: unknown) => (e instanceof Error ? e.message : 'Something went wrong.');
 
+function join(pieces: ArrayBuffer[]) { const all = new Int16Array(pieces.reduce((n, p) => n + p.byteLength / 2, 0)); let at = 0; for (const p of pieces) { all.set(new Int16Array(p), at); at += p.byteLength / 2; } return all; }
+
 export function Transcriber({ words }: { words: Word[] }) {
-  const [code, setCode] = useState(''), [connected, setConnected] = useState(false), [connectError, setConnectError] = useState('');
-  const [status, setStatus] = useState<Status>({ kind: 'idle' }), [lines, setLines] = useState<Line[]>([]), [seconds, setSeconds] = useState(0), [audio, setAudio] = useState(''), [copied, setCopied] = useState(false);
-  const job = useRef(''), run = useRef(0), player = useRef<HTMLAudioElement>(null);
-  const working = status.kind === 'working';
+  const [code, setCode] = useState(''), [connectError, setConnectError] = useState('');
+  const [stage, setStage] = useState<Stage>({ kind: 'idle' }), [error, setError] = useState(''), [note, setNote] = useState('');
+  const [lines, setLines] = useState<Line[] | null>(null), [draft, setDraft] = useState(''), [seconds, setSeconds] = useState(0), [audio, setAudio] = useState('');
+  const run = useRef(0), job = useRef(''), rec = useRef<Recording | null>(null), codeRef = useRef('');
+  const busy = stage.kind !== 'idle', live = stage.kind === 'live';
 
   async function connect(value: string) {
     setConnectError('');
-    try { await checkHelper(value.trim()); sessionStorage.setItem(KEY, value.trim()); setCode(value.trim()); setConnected(true); }
-    catch (e) { setConnected(false); setConnectError(message(e)); }
+    try { await checkHelper(value.trim()); sessionStorage.setItem(KEY, value.trim()); codeRef.current = value.trim(); setCode(value.trim()); }
+    catch (e) { setCode(''); setConnectError(message(e)); }
   }
   useEffect(() => {
     const read = () => {
@@ -25,38 +31,74 @@ export function Transcriber({ words }: { words: Word[] }) {
       const saved = fromLink ?? sessionStorage.getItem(KEY);
       if (saved) void connect(saved);
     };
+    // Leaving the page turns the microphone off and discards unfinished work.
+    const leave = () => { run.current++; const r = rec.current; rec.current = null; void r?.mic?.stop(); if (r) void dropLive(codeRef.current, r.id).catch(() => {}); if (job.current) void stopJob(codeRef.current, job.current).catch(() => {}); };
     read(); addEventListener('hashchange', read);
-    return () => removeEventListener('hashchange', read);
+    return () => { removeEventListener('hashchange', read); leave(); };
   }, []);
-  useEffect(() => { if (!working) return; const t0 = Date.now(), t = setInterval(() => setSeconds(Math.round((Date.now() - t0) / 1000)), 1000); return () => clearInterval(t); }, [working]);
   useEffect(() => () => { if (audio) URL.revokeObjectURL(audio); }, [audio]);
+  useEffect(() => { if (stage.kind !== 'working') return; const t0 = Date.now(), t = setInterval(() => setSeconds(Math.round((Date.now() - t0) / 1000)), 1000); return () => clearInterval(t); }, [stage.kind]);
+  useEffect(() => { if (!busy) return; const warn = (e: BeforeUnloadEvent) => e.preventDefault(); addEventListener('beforeunload', warn); return () => removeEventListener('beforeunload', warn); }, [busy]);
 
-  async function start(file: File) {
-    const mine = ++run.current, current = () => run.current === mine;
-    setLines([]); setSeconds(0); setAudio(URL.createObjectURL(file)); setStatus({ kind: 'working', step: 'Preparing the audio' });
+  function reset() { setError(''); setNote(''); setLines(null); setDraft(''); setSeconds(0); setAudio(''); return ++run.current; }
+
+  // Sends waiting audio in order, one request at a time. Each answer brings the newest text.
+  function flush(mine: number) {
+    const r = rec.current; if (!r || r.sending || r.sent >= r.pieces.length) return;
+    r.sending = (async () => {
+      while (r.sent < r.pieces.length) {
+        const upto = r.pieces.length, view = await sendLive(codeRef.current, r.id, r.number, join(r.pieces.slice(r.sent, upto)).buffer as ArrayBuffer);
+        r.sent = upto; r.number++;
+        if (run.current === mine) { setLines(view.lines); setDraft(view.draft); setSeconds(Math.floor(view.seconds)); setNote(view.problem ? 'Live text is delayed. Your recording continues, and the full transcript will follow.' : ''); if (view.full) void stopLive(); }
+      }
+    })().catch((e) => { if (run.current === mine) void fail(e); }).finally(() => { r.sending = null; });
+  }
+
+  async function fail(e: unknown) { const r = rec.current; rec.current = null; run.current++; await r?.mic?.stop(); setDraft(''); setStage({ kind: 'idle' }); setError(message(e)); }
+
+  async function startSpeaking() {
+    const mine = reset(); setStage({ kind: 'opening' });
+    const r: Recording = { id: '', mic: null, pieces: [], sent: 0, number: 0, sending: null };
+    try {
+      const mic = await openMic((p) => { r.pieces.push(p); if (r.id) flush(mine); }, () => void stopLive());
+      if (run.current !== mine) return void mic.stop();
+      r.mic = mic;
+      try { r.id = (await startLive(codeRef.current)).id; } catch (e) { await mic.stop(); throw e; }
+      if (run.current !== mine) { void mic.stop(); void dropLive(codeRef.current, r.id).catch(() => {}); return; }
+      rec.current = r; setLines([]); setStage({ kind: 'live' });
+    } catch (e) { if (run.current === mine) { setStage({ kind: 'idle' }); setError(message(e)); } }
+  }
+  const stopping = useRef(false);
+  async function stopLive() {
+    const r = rec.current, mine = run.current; if (!r || stopping.current) return; stopping.current = true;
+    try {
+      await r.mic?.stop(); r.mic = null; setStage({ kind: 'working', step: 'Finishing' });
+      while (r.sending || r.sent < r.pieces.length) { if (run.current !== mine) return; flush(mine); await r.sending; }
+      if (run.current !== mine) return;
+      rec.current = null; setAudio(URL.createObjectURL(new Blob([wavOf(join(r.pieces))], { type: 'audio/wav' })));
+      await finish((await endLive(codeRef.current, r.id)).id, mine, true);
+    } catch (e) { if (run.current === mine) { setStage({ kind: 'idle' }); setNote('This is the live draft. The final transcript could not be made.'); setError(message(e)); } } finally { stopping.current = false; }
+  }
+  async function finish(id: string, mine: number, keepDraft: boolean) {
+    job.current = id;
+    const done = await waitForJob(codeRef.current, id, () => run.current === mine, (step) => setStage({ kind: 'working', step }));
+    if (!done) return;
+    job.current = ''; setDraft(''); setStage({ kind: 'idle' }); setLines(done);
+    setNote(done.length ? (keepDraft ? 'Final transcript ready. It replaced the live draft.' : '') : 'No speech was found in this recording.');
+  }
+  async function upload(file: File) {
+    const mine = reset(); setAudio(URL.createObjectURL(file)); setStage({ kind: 'working', step: 'Preparing the audio' });
     try {
       const wav = await toWav(file).catch(() => { throw new Error('This file could not be read as audio.'); });
-      if (!current()) return;
-      const { id } = await sendAudio(code, wav);
-      if (!current()) { void stopJob(code, id).catch(() => {}); return; }
-      job.current = id;
-      for (;;) {
-        await new Promise((r) => setTimeout(r, 1000)); if (!current()) return;
-        const j = await readJob(code, id); if (!current()) return;
-        if (j.state === 'working') setStatus({ kind: 'working', step: j.step });
-        else if (j.state === 'failed') throw new Error('The transcription failed. Please try again.');
-        else { setLines(j.lines); return setStatus({ kind: 'done' }); }
-      }
-    } catch (e) { if (current()) setStatus({ kind: 'error', message: message(e) }); }
+      if (run.current !== mine) return;
+      const { id } = await sendAudio(codeRef.current, wav);
+      if (run.current !== mine) return void stopJob(codeRef.current, id).catch(() => {});
+      await finish(id, mine, false);
+    } catch (e) { if (run.current === mine) { setStage({ kind: 'idle' }); setError(message(e)); } }
   }
-  function stop() { run.current++; if (job.current) void stopJob(code, job.current).catch(() => {}); job.current = ''; setStatus({ kind: 'idle' }); }
+  function cancel() { run.current++; if (job.current) void stopJob(codeRef.current, job.current).catch(() => {}); job.current = ''; setDraft(''); setStage({ kind: 'idle' }); setNote(lines?.length ? 'Stopped. This is the live draft.' : ''); }
 
-  const shown = useMemo(() => lines.map((l) => ({ ...l, text: applyWords(l.text, words) })), [lines, words]);
-  const plain = () => shown.map((l) => `[${clock(l.start)}] ${l.text}${l.check ? ' [please check]' : ''}`).join('\n');
-  function download() { const u = URL.createObjectURL(new Blob(['\uFEFF' + plain()], { type: 'text/plain' })), a = document.createElement('a'); a.href = u; a.download = 'transcript.txt'; a.click(); URL.revokeObjectURL(u); }
-  function play(at: number) { if (player.current) { player.current.currentTime = Math.max(0, at - 0.3); void player.current.play(); } }
-
-  if (!connected) return (
+  if (!code) return (
     <section className="card">
       <h2>Connect this laptop</h2>
       <p>Transcription runs in a small helper on your own laptop. Start it with <code>npm run helper</code>, then open the link it shows or paste its code here.</p>
@@ -69,24 +111,18 @@ export function Transcriber({ words }: { words: Word[] }) {
     </section>
   );
   return (<>
-    <section className="card">
-      <p className="good">Connected to this laptop</p>
-      <label htmlFor="file">Voice note (up to 15 minutes)</label>
-      <input id="file" type="file" accept="audio/*,.m4a" disabled={working} onChange={(e) => { const f = e.target.files?.[0]; if (f) void start(f); e.target.value = ''; }} />
-      <p className="hint">Your audio and transcript stay on this laptop. They are not saved online, so copy or download the transcript before you leave this page.</p>
-      {status.kind === 'working' && <div className="row" role="status"><span className="spinner" aria-hidden /> <span>{status.step}… {clock(seconds)}</span><button className="quiet" onClick={stop}>Stop</button></div>}
-      {status.kind === 'error' && <p className="error" role="alert">{status.message}</p>}
-      {status.kind === 'done' && !shown.length && <p role="status">No speech was found in this recording.</p>}
+    <section className="card speak">
+      {live ? <button className="big stop" onClick={() => void stopLive()}>Stop</button> : <button className="big" disabled={busy} onClick={() => void startSpeaking()}>{stage.kind === 'opening' ? 'Opening the microphone…' : 'Start speaking'}</button>}
+      {live && <p className="row center" role="status"><span className="dot" aria-hidden /> Listening {clock(seconds)}</p>}
+      {stage.kind === 'working' && <div className="row center" role="status"><span className="spinner" aria-hidden /><span>{stage.step}… {clock(seconds)}</span><button className="quiet" onClick={cancel}>Cancel</button></div>}
+      {!busy && !lines && <p>Speak in Kuwaiti, English or both. Your words appear a few seconds after you say them.</p>}
+      {error && <p className="error" role="alert">{error}</p>}{note && <p className="hint" role="status">{note}</p>}
+      <p className="hint">Connected to this laptop. Your voice and transcript stay here and are not saved online, so copy or download the text before you leave.</p>
     </section>
-    {audio && <audio ref={player} controls src={audio} />}
-    {shown.length > 0 && <section className="card" aria-label="Transcript">
-      <div className="row between"><h2>Transcript</h2><div className="row"><button className="quiet" onClick={async () => { await navigator.clipboard.writeText(plain()); setCopied(true); setTimeout(() => setCopied(false), 2000); }}>{copied ? 'Copied' : 'Copy'}</button><button className="quiet" onClick={download}>Download</button></div></div>
-      <ol className="lines">{shown.map((l, i) => (
-        <li key={i} dir={direction(l.text)}>
-          <button className="time" dir="ltr" onClick={() => play(l.start)} aria-label={`Play from ${clock(l.start)}`}>{clock(l.start)}</button>
-          <span>{l.text}</span>{l.check && <mark dir="ltr" title={l.check}>please check</mark>}
-        </li>))}</ol>
-      <p className="hint">Automatic transcripts can contain mistakes. Click a time to hear that moment.</p>
-    </section>}
+    {lines && (lines.length > 0 || live) && <Transcript lines={lines} draft={draft} words={words} audio={busy ? undefined : audio} live={busy} />}
+    <details className="card"><summary>Use an existing recording instead</summary>
+      <label htmlFor="file">Voice Memo or other audio (up to 15 minutes)</label>
+      <input id="file" type="file" accept="audio/*,.m4a" disabled={busy} onChange={(e) => { const f = e.target.files?.[0]; if (f) void upload(f); e.target.value = ''; }} />
+    </details>
   </>);
 }

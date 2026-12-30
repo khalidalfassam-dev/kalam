@@ -9,7 +9,7 @@ export async function proxy(request: NextRequest) {
   const helper = request.nextUrl.pathname === '/transcribe' ? ' http://127.0.0.1:8787' : '';
   const csp = [
     "default-src 'self'", `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${dev ? " 'unsafe-eval'" : ''}`, "style-src 'self' 'unsafe-inline'",
-    `connect-src 'self'${helper}`, "media-src 'self' blob:", "img-src 'self' data:", "object-src 'none'", "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'",
+    `connect-src 'self'${helper}`, "media-src 'self' blob:", "worker-src 'self'", "img-src 'self' data:", "object-src 'none'", "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'",
   ].join('; ');
   const build = () => { const headers = new Headers(request.headers); headers.set('x-nonce', nonce); headers.set('Content-Security-Policy', csp); const r = NextResponse.next({ request: { headers } }); r.headers.set('Content-Security-Policy', csp); return r; };
   let response = build();

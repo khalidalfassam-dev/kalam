@@ -1,0 +1,88 @@
+// Live transcription: turns speech into text while the user is still talking.
+// Audio stays in memory. The engine runs on this computer and only this helper can reach it.
+import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { createServer } from 'node:net';
+import { PROMPT, RATE, BYTES } from './version-c.mjs';
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const freePort = () => new Promise((ok, no) => { const s = createServer().once('error', no).listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => ok(port)); }); });
+
+export function wavFrom(pcm) {
+  const h = Buffer.alloc(44), n = pcm.length;
+  h.write('RIFF'); h.writeUInt32LE(36 + n, 4); h.write('WAVEfmt ', 8); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22);
+  h.writeUInt32LE(RATE, 24); h.writeUInt32LE(BYTES, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34); h.write('data', 36); h.writeUInt32LE(n, 40);
+  return Buffer.concat([h, pcm]);
+}
+
+// Keeps the large model loaded. The engine itself accepts any website, so it gets a random port and a secret path.
+export class Engine {
+  constructor(cfg) { this.cfg = cfg; this.child = null; this.starting = null; }
+  open() { return (this.starting ??= this.#start().catch((e) => { this.starting = null; throw e; })); }
+  async #start() {
+    const port = await freePort(), path = '/' + randomBytes(24).toString('hex'), base = `http://127.0.0.1:${port}${path}`;
+    const child = spawn(this.cfg.serverExe, ['-m', this.cfg.model, '--host', '127.0.0.1', '--port', String(port), '--request-path', path, '-l', 'ar', '-t', '8'], { stdio: 'ignore', windowsHide: true });
+    let gone = false; child.on('error', () => { gone = true; }); child.on('close', () => { gone = true; if (this.child === child) { this.child = null; this.starting = null; } });
+    this.child = child;
+    for (let i = 0; i < 600; i++) { if (gone) break; try { if ((await fetch(base + '/health')).ok) { this.base = base; return; } } catch { /* still loading */ } await sleep(100); }
+    child.kill(); throw new Error('The live engine did not start.');
+  }
+  async text(pcm, signal) {
+    await this.open();
+    const f = new FormData(), ctx = Math.min(1500, Math.max(384, Math.ceil((pcm.length / BYTES * 50 + 64) / 64) * 64));
+    f.set('file', new Blob([wavFrom(pcm)]), 'a.wav');
+    for (const [k, v] of Object.entries({ language: 'ar', prompt: PROMPT, response_format: 'json', temperature: '0', temperature_inc: '0', no_timestamps: 'true', best_of: '1', beam_size: '-1', audio_ctx: String(ctx) })) f.set(k, v);
+    const r = await fetch(this.base + '/inference', { method: 'POST', body: f, signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]) });
+    if (!r.ok) throw new Error('The live engine had a problem.');
+    return String((await r.json()).text ?? '').replace(/\s+/g, ' ').trim();
+  }
+  // Speech start and end times, in seconds. The audio goes in through memory, not a file.
+  speech(pcm, signal) {
+    return new Promise((ok, no) => {
+      const c = spawn(this.cfg.vadExe, ['-np', '-vm', this.cfg.vadModel, '-f', '-'], { signal, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+      let out = ''; c.stdout.on('data', (d) => { out += d; }); c.stdin.on('error', () => {}); c.on('error', no);
+      c.on('close', (code) => (code === 0 ? ok([...out.matchAll(/Speech segment \d+: start = ([\d.]+), end = ([\d.]+)/g)].map((m) => [+m[1] / 100, +m[2] / 100])) : no(new Error('Speech detection had a problem.'))));
+      c.stdin.end(wavFrom(pcm));
+    });
+  }
+  close() { const c = this.child; this.starting = null; this.child = null; if (!c || c.exitCode !== null) return Promise.resolve(); return new Promise((r) => { c.once('close', r); c.kill(); }); }
+}
+
+export class LiveSession {
+  constructor(engine, { pause = 0.5, longest = 14, every = 0.8 } = {}) {
+    Object.assign(this, { engine, pause, longest, every, buf: Buffer.alloc(BYTES * 30), size: 0, next: 0, from: 0, lines: [], draft: '', problem: false, stretches: [], checked: 0, touched: Date.now() });
+    this.stopper = new AbortController(); this.loops = Promise.all([this.#listen(), this.#write()]);
+  }
+  get seconds() { return this.size / BYTES; }
+  get open() { return !this.stopper.signal.aborted; }
+  add(pcm) { while (this.size + pcm.length > this.buf.length) this.buf = Buffer.concat([this.buf, Buffer.alloc(this.buf.length)]); pcm.copy(this.buf, this.size); this.size += pcm.length; this.touched = Date.now(); }
+  cut(a, b) { const at = (t) => Math.floor(Math.min(this.seconds, Math.max(0, t)) * RATE) * 2; return Buffer.from(this.buf.subarray(at(a), at(b))); }
+  view() { return { seconds: +this.seconds.toFixed(1), lines: this.lines, draft: this.draft, problem: this.problem }; }
+  async stop() { this.stopper.abort(); await this.loops; }
+
+  async #guard(step) {
+    while (this.open) { try { await step(); this.problem = false; } catch { if (!this.open) return; this.problem = true; await sleep(500); } }
+  }
+  #listen() {
+    return this.#guard(async () => {
+      const now = this.seconds, base = this.from;
+      if (now - this.checked < 0.2 || now - base < 0.3) return sleep(40);
+      const found = await this.engine.speech(this.cut(base, now), this.stopper.signal);
+      this.stretches = found.map(([a, b]) => [a + base, b + base]); this.checked = now;
+    });
+  }
+  #write() {
+    let last = 0;
+    return this.#guard(async () => {
+      const now = this.seconds, heard = this.stretches.filter((x) => x[1] > this.from + 0.05);
+      if (!heard.length) { if (this.checked - this.from > 3) this.from = this.checked - 1; return sleep(40); }
+      const begin = Math.max(this.from, heard[0][0] - 0.3), end = heard.at(-1)[1], quiet = this.checked >= end + this.pause, long = now - begin > this.longest;
+      if (!quiet && !long && now - Math.max(last, begin) < this.every) return sleep(40);
+      let to = now;
+      if (quiet) to = Math.min(now, end + 0.3);
+      else if (long) { const ends = heard.filter((x) => x[1] + 0.1 <= this.checked && x[1] > begin + 4); if (ends.length) to = ends.at(-1)[1] + 0.05; }
+      last = now; const text = await this.engine.text(this.cut(begin, to), this.stopper.signal);
+      if (quiet || long) { if (text) this.lines.push({ start: +begin.toFixed(2), end: +to.toFixed(2), text, check: null }); this.draft = ''; this.from = to; } else this.draft = text;
+    });
+  }
+}

@@ -1,9 +1,9 @@
 # Kalam
 
-Kuwaiti Arabic speakers who mix in English have trouble turning voice notes into text, because most tools translate, misspell or upload their words. Kalam gives them a mixed-language transcript that stays on their own laptop.
+Kuwaiti Arabic speakers who mix in English have trouble turning speech into text, because most tools translate, misspell or upload their words. Kalam shows their words live, in both languages, and keeps everything on their own laptop.
 
 ## Features
-1. The user can transcribe a voice note on their Windows laptop. Each line runs in the direction of its main language.
+1. The user can speak and see their words appear live on their Windows laptop. When they stop, a slower and more exact pass replaces the draft. Each line runs in the direction of its main language. They can also use an existing recording.
 2. The user can save their own word list, which puts English words back into English letters in their transcripts.
 
 ## Where things run
@@ -24,7 +24,7 @@ Kuwaiti Arabic speakers who mix in English have trouble turning voice notes into
 
 ## Run it
 1. `npm install`, then copy `.env.example` to `.env.local` and fill it in.
-2. Build [whisper.cpp](https://github.com/ggml-org/whisper.cpp) with its speech detection tool, and download the `large-v3-q5_0` and Silero models.
+2. Build [whisper.cpp](https://github.com/ggml-org/whisper.cpp) with its server and speech detection tools, and download the `large-v3-q5_0` and Silero models.
 3. Copy `helper/config.example.json` to `helper/config.local.json` and fill in the paths. Add your site's address to `origins`.
 4. Run `npm run helper`, then open the link it prints.
 5. Run `npm test` for the tests.

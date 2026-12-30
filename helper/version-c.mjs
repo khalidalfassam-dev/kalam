@@ -5,8 +5,9 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 export const RATE = 16000, BYTES = RATE * 2;
-// Made-up sentences that show the model how mixed Kuwaiti Arabic and English should look.
-const PROMPT = 'شلونك؟ أبي أقولك شي، باچر راح أدش الـ gym وعقبها عندي delivery، بس مو أكيد. هذيل اللي يبون الـ laptop، ما يقدرون يفتحونه لأن الـ password مو صح. راح أطرش لك screenshot بالـ email، زين؟ وإذا ما عندك وقت، مو مشكلة، شنو تبي نسوي بالـ project؟';
+// Made-up sentences that show the model how mixed speech should look. The English ones at the end
+// matter: without them the model translates fully English sentences into Arabic.
+export const PROMPT = 'شلونك؟ أبي أقولك شي، باچر راح أدش الـ gym وعقبها عندي delivery، بس مو أكيد. هذيل اللي يبون الـ laptop، ما يقدرون يفتحونه لأن الـ password مو صح. راح أطرش لك screenshot بالـ email، زين؟ وإذا ما عندك وقت، مو مشكلة، شنو تبي نسوي بالـ project؟ I will call you باچر, okay? Please send me the file after the meeting.';
 
 export class BadAudio extends Error {}
 
