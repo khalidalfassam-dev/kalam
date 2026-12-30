@@ -1,0 +1,8 @@
+{
+  "port": 8787,
+  "origins": ["http://localhost:3000"],
+  "whisperExe": "C:/path/to/whisper-cli-utf8.exe",
+  "vadExe": "C:/path/to/whisper-vad-speech-segments.exe",
+  "model": "C:/path/to/ggml-large-v3-q5_0.bin",
+  "vadModel": "C:/path/to/ggml-silero.bin"
+}
