@@ -5,9 +5,8 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 export const RATE = 16000, BYTES = RATE * 2;
-// Made-up sentences that show the model how mixed speech should look. The English ones at the end
-// matter: without them the model translates fully English sentences into Arabic.
-export const PROMPT = 'شلونك؟ أبي أقولك شي، باچر راح أدش الـ gym وعقبها عندي delivery، بس مو أكيد. هذيل اللي يبون الـ laptop، ما يقدرون يفتحونه لأن الـ password مو صح. راح أطرش لك screenshot بالـ email، زين؟ وإذا ما عندك وقت، مو مشكلة، شنو تبي نسوي بالـ project؟ I will call you باچر, okay? Please send me the file after the meeting.';
+// Made-up sentences that show the model how mixed Kuwaiti Arabic and English should look.
+export const PROMPT = 'شلونك؟ أبي أقولك شي، باچر راح أدش الـ gym وعقبها عندي delivery، بس مو أكيد. هذيل اللي يبون الـ laptop، ما يقدرون يفتحونه لأن الـ password مو صح. راح أطرش لك screenshot بالـ email، زين؟ وإذا ما عندك وقت، مو مشكلة، شنو تبي نسوي بالـ project؟';
 
 export class BadAudio extends Error {}
 
@@ -82,6 +81,10 @@ export async function transcribe(wav, dir, cfg, signal, onStep = () => {}) {
   const stretches = [...log.matchAll(/Speech segment \d+: start = ([\d.]+), end = ([\d.]+)/g)].map((m) => [+m[1] / 100, +m[2] / 100]);
   if (!stretches.length) return [];
   const j = joinSpeech(wav, stretches); await writeFile(speech, j.wav); onStep('Writing the transcript');
-  await run(cfg.whisperExe, ['-m', cfg.model, '-f', speech, '-l', 'ar', '-t', '8', '-ojf', '-of', out, '-nfa', '-dtw', 'large.v3', '--prompt', PROMPT, '--carry-initial-prompt'], signal, false);
-  return toLines(JSON.parse(await readFile(out + '.json', 'latin1')).transcription, j.map);
+  // Detecting the language stops English recordings from being translated into Arabic.
+  // Anything the engine takes for a third language is treated as Arabic.
+  const write = async (lang) => { await run(cfg.whisperExe, ['-m', cfg.model, '-f', speech, '-l', lang, '-t', '8', '-ojf', '-of', out, '-nfa', '-dtw', 'large.v3', '--prompt', PROMPT, '--carry-initial-prompt'], signal, false); return JSON.parse(await readFile(out + '.json', 'latin1')); };
+  let result = await write('auto');
+  if (!['ar', 'en'].includes(result.result?.language)) result = await write('ar');
+  return toLines(result.transcription, j.map);
 }

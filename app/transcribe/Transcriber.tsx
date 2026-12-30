@@ -40,6 +40,15 @@ export function Transcriber({ words }: { words: Word[] }) {
   useEffect(() => { if (stage.kind !== 'working') return; const t0 = Date.now(), t = setInterval(() => setSeconds(Math.round((Date.now() - t0) / 1000)), 1000); return () => clearInterval(t); }, [stage.kind]);
   useEffect(() => { if (!busy) return; const warn = (e: BeforeUnloadEvent) => e.preventDefault(); addEventListener('beforeunload', warn); return () => removeEventListener('beforeunload', warn); }, [busy]);
 
+  // Keeps the laptop awake while listening or writing. The browser drops this when the page is hidden, so ask again on return.
+  useEffect(() => {
+    if (!busy || !('wakeLock' in navigator)) return;
+    let lock: WakeLockSentinel | null = null, over = false;
+    const ask = async () => { if (document.visibilityState !== 'visible') return; try { const l = await navigator.wakeLock.request('screen'); if (over) void l.release(); else lock = l; } catch { /* not allowed, for example on low battery */ } };
+    void ask(); document.addEventListener('visibilitychange', ask);
+    return () => { over = true; document.removeEventListener('visibilitychange', ask); void lock?.release(); };
+  }, [busy]);
+
   function reset() { setError(''); setNote(''); setLines(null); setDraft(''); setSeconds(0); setAudio(''); return ++run.current; }
 
   // Sends waiting audio in order, one request at a time. Each answer brings the newest text.

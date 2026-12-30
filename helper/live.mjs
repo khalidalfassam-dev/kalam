@@ -27,14 +27,20 @@ export class Engine {
     for (let i = 0; i < 600; i++) { if (gone) break; try { if ((await fetch(base + '/health')).ok) { this.base = base; return; } } catch { /* still loading */ } await sleep(100); }
     child.kill(); throw new Error('The live engine did not start.');
   }
+  // Each piece keeps its own language, so English speech is not translated into Arabic.
   async text(pcm, signal) {
+    const first = await this.#ask(pcm, 'auto', signal);
+    return /^(ar|en|arabic|english)$/.test(first.language) ? first.text : (await this.#ask(pcm, 'ar', signal)).text;
+  }
+  async #ask(pcm, language, signal) {
     await this.open();
     const f = new FormData(), ctx = Math.min(1500, Math.max(384, Math.ceil((pcm.length / BYTES * 50 + 64) / 64) * 64));
     f.set('file', new Blob([wavFrom(pcm)]), 'a.wav');
-    for (const [k, v] of Object.entries({ language: 'ar', prompt: PROMPT, response_format: 'json', temperature: '0', temperature_inc: '0', no_timestamps: 'true', best_of: '1', beam_size: '-1', audio_ctx: String(ctx) })) f.set(k, v);
+    for (const [k, v] of Object.entries({ language, prompt: PROMPT, response_format: 'verbose_json', temperature: '0', temperature_inc: '0', no_timestamps: 'true', no_language_probabilities: 'true', best_of: '1', beam_size: '-1', audio_ctx: String(ctx) })) f.set(k, v);
     const r = await fetch(this.base + '/inference', { method: 'POST', body: f, signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]) });
     if (!r.ok) throw new Error('The live engine had a problem.');
-    return String((await r.json()).text ?? '').replace(/\s+/g, ' ').trim();
+    const j = await r.json();
+    return { text: String(j.text ?? '').replace(/\s+/g, ' ').trim(), language: j.detected_language ?? j.language ?? '' };
   }
   // Speech start and end times, in seconds. The audio goes in through memory, not a file.
   speech(pcm, signal) {
