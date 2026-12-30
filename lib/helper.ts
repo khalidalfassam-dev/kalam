@@ -5,7 +5,7 @@ const BASE = 'http://127.0.0.1:8787';
 async function call<T>(code: string, path: string, init: RequestInit = {}): Promise<T> {
   let res: Response;
   try { res = await fetch(BASE + path, { ...init, cache: 'no-store', credentials: 'omit', headers: { ...init.headers, authorization: `Bearer ${code}` } }); }
-  catch { throw new Error('The helper is not reachable. Start it on this laptop, and allow local network access if your browser asks.'); }
+  catch { throw new Error('The helper is not reachable. Start it on this laptop with npm run helper. If your browser asked about your local network and you chose Block, click the icon beside the web address, allow it, and refresh.'); }
   const body = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(body.error ?? 'The helper had a problem.');
   return body;
