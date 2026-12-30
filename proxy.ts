@@ -1,15 +1,15 @@
 import { createServerClient } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
 
-// Sets a strict content policy and keeps the login fresh. The page may talk only to this site;
-// the transcription page may also reach the helper on this computer.
+// Sets a strict content policy and keeps the login fresh. Pages may talk only to this site and to
+// the helper on this computer. Every page needs the helper address: moving between pages does not
+// reload the document, so the policy of the first page opened stays in force.
 export async function proxy(request: NextRequest) {
   const nonce = Buffer.from(crypto.randomUUID()).toString('base64');
   const dev = process.env.NODE_ENV === 'development';
-  const helper = request.nextUrl.pathname === '/transcribe' ? ' http://127.0.0.1:8787' : '';
   const csp = [
     "default-src 'self'", `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${dev ? " 'unsafe-eval'" : ''}`, "style-src 'self' 'unsafe-inline'",
-    `connect-src 'self'${helper}`, "media-src 'self' blob:", "worker-src 'self'", "img-src 'self' data:", "object-src 'none'", "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'",
+    "connect-src 'self' http://127.0.0.1:8787", "media-src 'self' blob:", "worker-src 'self'", "img-src 'self' data:", "object-src 'none'", "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'",
   ].join('; ');
   const build = () => { const headers = new Headers(request.headers); headers.set('x-nonce', nonce); headers.set('Content-Security-Policy', csp); const r = NextResponse.next({ request: { headers } }); r.headers.set('Content-Security-Policy', csp); return r; };
   let response = build();

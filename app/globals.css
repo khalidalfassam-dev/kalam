@@ -27,3 +27,6 @@ mark { background: #fff0d6; color: var(--warn); border-radius: 6px; padding: 0 .
 .draft { font-size: 1.1rem; line-height: 1.9; color: var(--soft); border-top: 1px dashed var(--line); padding-top: .5rem; margin: 0; overflow-wrap: anywhere; }
 span.time { display: inline-block; border-radius: 8px; font-weight: 600; line-height: 32px; } summary { cursor: pointer; font-weight: 600; min-height: 44px; display: flex; align-items: center; }
 @media (prefers-reduced-motion: reduce) { .dot { animation: none; } }
+.views { margin-bottom: .75rem; } .full p { margin: 0 0 .5rem; font-size: 1.1rem; line-height: 1.9; overflow-wrap: anywhere; text-align: start; }
+.unsure { text-decoration: underline dotted var(--warn) 2px; text-underline-offset: .3em; }
+.lines li[dir="rtl"] .time { margin-inline: .6rem 0; } .lines li[dir="rtl"] mark { margin-inline: 0 .5rem; }
